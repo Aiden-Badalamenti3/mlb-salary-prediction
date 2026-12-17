@@ -1,0 +1,316 @@
+---
+title: "MLB Player Salary Prediction"
+subtitle: "A Comparative Analysis of Lasso, Ridge, and PCR"
+author: "Aiden Badalamenti"
+format:
+  html:
+    toc: true
+    code-fold: true
+    theme: cosmo
+  pdf:
+    toc: true
+execute:
+  warning: false
+  message: false
+---
+
+# Project Overview
+
+This project compares Lasso regression, Ridge regression, and Principal Components Regression (PCR) for predicting historical Major League Baseball player salaries. Baseball performance statistics are often correlated, making regularization and dimension reduction useful alternatives to ordinary least squares. The analysis examines both predictive performance and the trade-off between accuracy and model interpretability.
+
+# Dataset and Preparation
+
+The `Hitters` dataset from the `ISLR2` package contains historical MLB performance statistics and salary information. Salary is measured in thousands of US dollars. After removing incomplete observations, the analysis uses 263 players and 19 predictor columns, including season statistics, career totals, and categorical league and division indicators.
+
+Categorical predictors are encoded in a model matrix. A fixed random seed generates shared 10-fold cross-validation assignments so that all three methods are evaluated on the same held-out observations.
+
+```{r}
+library(ISLR2)
+library(tidyverse)
+library(glmnet)
+library(pls)
+
+data(Hitters)
+
+hitters <- na.omit(Hitters)
+
+y <- hitters$Salary
+
+X <- model.matrix(Salary ~ ., data = hitters)[, -1]
+
+set.seed(1)
+
+fold_id <- sample(rep(1:10, length.out = nrow(hitters)))
+
+cv_segments <- split(seq_len(nrow(hitters)), fold_id)
+```
+
+# Modeling Methods
+
+## Lasso Regression
+
+Lasso applies an L1 penalty that can shrink coefficients to zero, allowing direct feature selection. Cross-validation selects the penalty parameter that minimizes estimated prediction error.
+
+```{r}
+cv_lasso <- cv.glmnet(
+  X, y,
+  alpha = 1,
+  standardize = TRUE,
+  foldid = fold_id
+)
+best_lasso_lambda <- cv_lasso$lambda.min
+best_lasso_lambda
+
+plot(cv_lasso)
+
+lasso_coef <- coef(cv_lasso, s = "lambda.min")
+lasso_coef
+```
+
+## Ridge Regression
+
+Ridge applies an L2 penalty to shrink coefficients and stabilize estimates in the presence of correlated predictors. Unlike Lasso, it generally retains all predictor columns.
+
+```{r}
+cv_ridge <- cv.glmnet(
+  X, y,
+  alpha = 0,
+  standardize = TRUE,
+  foldid = fold_id
+)
+best_ridge_lambda <- cv_ridge$lambda.min
+best_ridge_lambda
+
+plot(cv_ridge)
+
+ridge_coef <- coef(cv_ridge, s = "lambda.min")
+ridge_coef
+```
+
+## Principal Components Regression
+
+PCR constructs orthogonal components from standardized predictors and fits regression using those components. Cross-validation selects the number of components based on prediction error rather than explained predictor variance alone.
+
+```{r}
+pcr_fit <- pcr(
+  Salary ~ .,
+  data = hitters,
+  scale = TRUE,
+  validation = "CV",
+  segments = cv_segments
+)
+summary(pcr_fit)
+
+validationplot(pcr_fit, val.type = "MSEP")
+
+pcr_msep <- MSEP(pcr_fit)
+pcr_msep
+```
+
+# Model Evaluation
+
+Mean squared error (MSE) and root mean squared error (RMSE) are used to compare the models. RMSE is expressed in the original salary units. The intercept-only PCR model is excluded from component selection.
+
+```{r}
+lasso_cv_mse <- min(cv_lasso$cvm)
+ridge_cv_mse <- min(cv_ridge$cvm)
+
+# Extract PCR cross-validation MSE
+pcr_cv_mse_values <- MSEP(pcr_fit, estimate = "CV")$val[1, 1, -1]
+
+pcr_cv_mse <- min(pcr_cv_mse_values)
+best_pcr_components <- which.min(pcr_cv_mse_values)
+
+# Model comparison table
+model_comparison <- tibble(
+  Model = c("Lasso", "Ridge", "PCR"),
+  CV_MSE = c(
+    lasso_cv_mse,
+    ridge_cv_mse,
+    pcr_cv_mse
+  )
+) %>%
+  mutate(CV_RMSE = sqrt(CV_MSE)) %>%
+  arrange(CV_MSE)
+```
+
+# Lasso Feature Selection
+
+The one-standard-error rule selects a larger penalty whose estimated cross-validation error is within one standard error of the minimum. This provides a simpler alternative to the minimum-error Lasso model.
+
+```{r}
+lasso_1se_coef <- as.matrix(
+  coef(cv_lasso, s = "lambda.1se")
+)
+
+selected_features <- tibble(
+  Feature = rownames(lasso_1se_coef),
+  Coefficient = as.numeric(lasso_1se_coef)
+) %>%
+  filter(Feature != "(Intercept)", Coefficient != 0) %>%
+  arrange(desc(abs(Coefficient)))
+
+selected_features
+
+# Compare model complexity
+lasso_min_features <- sum(
+  coef(cv_lasso, s = "lambda.min")[-1] != 0
+)
+
+lasso_1se_features <- nrow(selected_features)
+
+feature_reduction <- 100 * (1 - lasso_1se_features / ncol(X))
+
+lasso_min_features
+lasso_1se_features
+feature_reduction
+
+# Evaluate the performance trade-off
+lasso_min_mse <- min(cv_lasso$cvm)
+
+lasso_1se_mse <- cv_lasso$cvm[
+  which.min(abs(cv_lasso$lambda - cv_lasso$lambda.1se))
+]
+
+mse_increase <- 100 * (lasso_1se_mse - lasso_min_mse) / lasso_min_mse
+
+lasso_1se_mse
+mse_increase
+```
+
+# Model Performance Comparison
+
+Both Lasso specifications are included in the final comparison.
+
+```{r}
+model_comparison <- bind_rows(
+  model_comparison %>%
+    filter(Model != "Lasso (1SE)"),
+  tibble(
+    Model = "Lasso (1SE)",
+    CV_MSE = lasso_1se_mse,
+    CV_RMSE = sqrt(lasso_1se_mse)
+  )
+) %>%
+  arrange(CV_MSE)
+
+model_comparison
+```
+
+```{r}
+model_plot <- ggplot(
+  model_comparison,
+  aes(x = reorder(Model, CV_MSE), y = CV_MSE, fill = Model)
+) +
+  geom_col(width = 0.6) +
+  geom_text(
+    aes(label = scales::comma(round(CV_MSE, 1))),
+    vjust = -0.5,
+    size = 4
+  ) +
+  scale_fill_manual(
+  values = c(
+    "Lasso" = "#2563EB",
+    "Ridge" = "#64748B",
+    "PCR" = "#94A3B8",
+    "Lasso (1SE)" = "#60A5FA"
+  )
+) +
+  scale_y_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "MLB Salary Prediction: Model Performance",
+    subtitle = "Cross-validation mean squared error",
+    x = NULL,
+    y = "Cross-Validation MSE",
+    caption = "Source: ISLR2 Hitters Dataset | Lower is better"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.x = element_blank()
+  )
+
+model_plot
+
+# Save visualization
+dir.create("figures", showWarnings = FALSE)
+
+ggsave(
+  filename = "figures/model_comparison.png",
+  plot = model_plot,
+  width = 9,
+  height = 6,
+  dpi = 300
+)
+```
+
+PCR achieved the lowest cross-validation MSE with 16 components (approximately 113,575.5), followed by minimum-error Lasso (113,581.6) and Ridge (113,880.2). The difference between PCR and minimum-error Lasso is negligible in practical terms and does not establish statistical superiority.
+
+## Selected Predictor Coefficients
+
+```{r}
+feature_plot <- ggplot(
+  selected_features,
+  aes(
+    x = reorder(Feature, Coefficient),
+    y = Coefficient,
+    fill = Coefficient > 0
+  )
+) +
+  geom_col(width = 0.65) +
+  geom_hline(yintercept = 0, color = "black") +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "TRUE" = "#2563EB",
+      "FALSE" = "#DC2626"
+    )
+  ) +
+  labs(
+    title = "Lasso Regression: Selected Predictors",
+    subtitle = "One-standard-error model | 6 of 19 predictors retained",
+    x = NULL,
+    y = "Regression Coefficient",
+    caption = "Source: ISLR2 Hitters Dataset"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold")
+  )
+
+feature_plot
+
+ggsave(
+  filename = "figures/lasso_coefficients.png",
+  plot = feature_plot,
+  width = 9,
+  height = 6,
+  dpi = 300
+)
+```
+
+The one-standard-error Lasso model retained DivisionW, Walks, Hits, CRBI, CRuns, and PutOuts. These represent division membership, season performance, career production, and fielding statistics. The plotted coefficients are in their original units; their magnitudes should not be compared directly as measures of feature importance.
+
+# Discussion
+
+The minimum-error Lasso model retained 15 of 19 predictor columns. The one-standard-error model retained six, a 68.4% reduction relative to the original predictor matrix. Its cross-validation MSE was approximately 129,171.3, a 13.73% increase relative to minimum-error Lasso. This illustrates the cost of choosing a simpler model. When interpretability is important, the six-predictor model offers a compact representation; when prediction error is the primary objective, PCR and minimum-error Lasso are reasonable candidates.
+
+# Limitations
+
+The dataset is historical and should not be treated as representative of current MLB salaries. Complete-case analysis may introduce selection bias. Cross-validation is used for both hyperparameter selection and model comparison, so these results are not independent test-set estimates. Shared folds improve comparability, but package-specific error aggregation may differ. Repeated or nested cross-validation and external validation would strengthen future evaluation. Coefficients describe predictive associations, not causal effects on salary.
+
+# Conclusion
+
+The three regression approaches achieved similar minimum cross-validation errors. Lasso additionally enabled explicit feature selection, demonstrating how a more compact model can be obtained at a measurable cost in predictive performance. The project illustrates reproducible data preparation, regularized regression, dimension reduction, cross-validation, and communication of model trade-offs.
+
+# References
+
+- James, G., Witten, D., Hastie, T., and Tibshirani, R. (2021). *An Introduction to Statistical Learning: with Applications in R*, second edition. Springer. https://www.statlearning.com/
+- `ISLR2` package, `Hitters` dataset: https://cran.r-project.org/package=ISLR2
+- `glmnet` package: https://cran.r-project.org/package=glmnet
+- `pls` package: https://cran.r-project.org/package=pls
