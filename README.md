@@ -2,6 +2,8 @@
 
 A comparative machine learning analysis of Major League Baseball player salaries using Lasso Regression, Ridge Regression, and Principal Components Regression (PCR) in R.
 
+**[View Full Interactive Report](https://aiden-badalamenti3.github.io/mlb-salary-prediction/mlb_salary_prediction_portfolio.html)**
+
 ## Project Overview
 
 This project investigates how player performance statistics can be used to predict MLB salaries while evaluating the trade-off between predictive accuracy, model complexity, and interpretability.
